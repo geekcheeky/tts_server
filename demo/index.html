@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>TTS Demo</title>
+  <style>
+    body { font-family: sans-serif; margin: 0; background: #f7f7fa; }
+    .container { max-width: 900px; margin: 32px auto; background: #fff; padding: 32px; border-radius: 12px; box-shadow: 0 2px 12px #0001; }
+    h1 { text-align: center; }
+    .cards { display: flex; flex-wrap: wrap; gap: 24px; justify-content: center; }
+    .card { background: #f0f4ff; border-radius: 8px; padding: 20px; width: 270px; box-shadow: 0 1px 4px #0002; display: flex; flex-direction: column; gap: 10px; }
+    .card input, .card select { width: 100%; padding: 6px; border-radius: 4px; border: 1px solid #bbb; }
+    .card button { padding: 8px 0; border: none; border-radius: 4px; background: #2a6cff; color: #fff; font-weight: bold; cursor: pointer; }
+    .card .status { font-size: 0.95em; min-height: 1.5em; }
+    .card .audio-player { margin-top: 8px; }
+    .timeline { margin: 32px 0 0 0; background: #f9f9fb; border-radius: 8px; padding: 16px; }
+    .timeline-bar { height: 28px; border-radius: 6px; margin-bottom: 8px; position: relative; background: #e0e7ff; }
+    .timeline-bar-inner { height: 100%; border-radius: 6px; background: #2a6cff; position: absolute; left: 0; top: 0; }
+    .timeline-label { position: absolute; left: 8px; top: 4px; color: #fff; font-size: 0.95em; }
+    .stats { margin: 24px 0 0 0; padding: 12px; background: #e8f5e9; border-radius: 8px; font-size: 1.1em; display: flex; gap: 32px; justify-content: center; }
+    @media (max-width: 900px) { .cards { flex-direction: column; align-items: center; } .card { width: 95%; } }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Text-to-Speech Demo</h1>
+    <div class="cards" id="cards"></div>
+    <button id="synthAll" style="margin: 24px auto 0 auto; display: block; font-size: 1.1em;">Synthesize All Concurrently</button>
+    <div class="timeline" id="timeline"></div>
+    <div class="stats" id="stats"></div>
+  </div>
+  <script>
+    const LANGS = [
+      { code: 'en', name: 'English' },
+      { code: 'hi', name: 'Hindi' }
+    ];
+    const FORMATS = [ 'wav', 'pcm', 'opus' ];
+    const CARDS = [
+      { text: 'Hello, this is a test.', lang: 'en', format: 'wav' },
+      { text: 'How are you today?', lang: 'en', format: 'pcm' },
+      { text: 'This is a concurrent synthesis demo.', lang: 'en', format: 'opus' },
+      { text: 'नमस्ते, यह एक परीक्षण है।', lang: 'hi', format: 'wav' },
+      { text: 'आप कैसे हैं?', lang: 'hi', format: 'pcm' },
+      { text: 'यह एक concurrency डेमो है।', lang: 'hi', format: 'opus' }
+    ];
+    const cardsDiv = document.getElementById('cards');
+    const timelineDiv = document.getElementById('timeline');
+    const statsDiv = document.getElementById('stats');
+    function createCard(idx, preset) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <label>Text:<input type="text" value="${preset.text}" maxlength="500"></label>
+        <label>Language:<select>${LANGS.map(l => `<option value="${l.code}"${l.code===preset.lang?' selected':''}>${l.name}</option>`).join('')}</select></label>
+        <label>Format:<select>${FORMATS.map(f => `<option value="${f}"${f===preset.format?' selected':''}>${f.toUpperCase()}</option>`).join('')}</select></label>
+        <button>Synthesize</button>
+        <div class="status">idle</div>
+        <div class="audio-player"></div>
+      `;
+      cardsDiv.appendChild(card);
+      return card;
+    }
+    const cardObjs = CARDS.map((preset, i) => {
+      const card = createCard(i, preset);
+      return {
+        idx: i,
+        card,
+        input: card.querySelector('input'),
+        lang: card.querySelectorAll('select')[0],
+        format: card.querySelectorAll('select')[1],
+        btn: card.querySelector('button'),
+        status: card.querySelector('.status'),
+        audio: card.querySelector('.audio-player'),
+        timings: {},
+        result: null
+      };
+    });
+    async function synthesizeCard(obj) {
+      obj.status.textContent = 'queued';
+      obj.audio.innerHTML = '';
+      obj.timings = {};
+      obj.result = null;
+      await new Promise(r => setTimeout(r, 50));
+      obj.status.textContent = 'synthesizing';
+      obj.timings.start = performance.now();
+      try {
+        const resp = await fetch('/synthesize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: obj.input.value,
+            language: obj.lang.value,
+            format: obj.format.value
+          })
+        });
+        obj.timings.end = performance.now();
+        if (!resp.ok) throw new Error(await resp.text());
+        const blob = await resp.blob();
+        let audioBlob = blob;
+        if (obj.format.value === 'pcm') {
+          // Convert PCM to WAV for playback
+          const pcmBuf = await blob.arrayBuffer();
+          audioBlob = new Blob([pcmToWav(new Uint8Array(pcmBuf), 24000)], { type: 'audio/wav' });
+        }
+        obj.audio.innerHTML = `<audio controls src="${URL.createObjectURL(audioBlob)}"></audio>`;
+        obj.status.textContent = 'done';
+        obj.result = { ok: true, ms: resp.headers.get('X-Synthesis-Time-Ms') };
+      } catch (e) {
+        obj.status.textContent = 'error';
+        obj.audio.innerHTML = `<span style="color:red">${e}</span>`;
+        obj.result = { ok: false };
+      }
+    }
+    cardObjs.forEach(obj => {
+      obj.btn.onclick = () => synthesizeCard(obj);
+    });
+    document.getElementById('synthAll').onclick = async () => {
+      cardObjs.forEach(obj => { obj.status.textContent = 'queued'; obj.audio.innerHTML = ''; });
+      const startWall = performance.now();
+      await Promise.all(cardObjs.map(obj => synthesizeCard(obj)));
+      const endWall = performance.now();
+      drawTimeline(cardObjs);
+      drawStats(cardObjs, startWall, endWall);
+    };
+    function drawTimeline(cardObjs) {
+      timelineDiv.innerHTML = '<b>Timeline</b><br>';
+      const minStart = Math.min(...cardObjs.map(o => o.timings.start||0));
+      const maxEnd = Math.max(...cardObjs.map(o => o.timings.end||0));
+      const total = maxEnd - minStart;
+      cardObjs.forEach((o, i) => {
+        const left = ((o.timings.start-minStart)/total)*100;
+        const width = ((o.timings.end-o.timings.start)/total)*100;
+        timelineDiv.innerHTML += `<div class="timeline-bar" style="position:relative;">
+          <div class="timeline-bar-inner" style="left:${left}%;width:${width}%;"></div>
+          <span class="timeline-label">Card ${i+1}: ${Math.round(o.timings.end-o.timings.start)} ms</span>
+        </div>`;
+      });
+    }
+    function drawStats(cardObjs, wallStart, wallEnd) {
+      const indiv = cardObjs.map(o => o.timings.end-o.timings.start);
+      const sum = indiv.reduce((a,b) => a+b, 0);
+      const wall = wallEnd-wallStart;
+      const speedup = (sum/wall).toFixed(2);
+      statsDiv.innerHTML = `<b>Total wall time:</b> ${Math.round(wall)} ms | <b>Sum indiv:</b> ${Math.round(sum)} ms | <b>Speedup:</b> ${speedup}x`;
+    }
+    // PCM to WAV (16-bit LE, mono)
+    function pcmToWav(pcm, sampleRate) {
+      const wav = new Uint8Array(44 + pcm.length);
+      const view = new DataView(wav.buffer);
+      function writeStr(offset, str) { for (let i=0;i<str.length;i++) wav[offset+i]=str.charCodeAt(i); }
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + pcm.length, true);
+      writeStr(8, 'WAVEfmt ');
+      view.setUint32(16, 16, true); // PCM chunk size
+      view.setUint16(20, 1, true); // PCM format
+      view.setUint16(22, 1, true); // mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate*2, true);
+      view.setUint16(32, 2, true); // block align
+      view.setUint16(34, 16, true); // bits/sample
+      writeStr(36, 'data');
+      view.setUint32(40, pcm.length, true);
+      wav.set(pcm, 44);
+      return wav;
+    }
+  </script>
+</body>
+</html>
